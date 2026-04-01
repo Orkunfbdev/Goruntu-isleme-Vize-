@@ -1,0 +1,1067 @@
+# -*- coding: utf-8 -*-
+# Görüntü İşleme Uygulaması - PyQt5 ve OpenCV ile
+# Orkun tarafından geliştirildi
+
+import sys
+import cv2
+import numpy as np
+
+from PyQt5.QtWidgets import (
+    QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
+    QPushButton, QLabel, QComboBox, QSlider, QFileDialog,
+    QGridLayout, QAction, QMessageBox, QFrame,
+    QCheckBox, QSizePolicy, QScrollArea
+)
+from PyQt5.QtCore import Qt, QTimer, QRectF
+from PyQt5.QtGui import (
+    QImage, QPixmap, QPalette, QColor, QPainter,
+    QLinearGradient, QBrush, QPen, QPainterPath
+)
+
+# matplotlib histogram icin lazim
+from matplotlib.backends.backend_qt5agg import FigureCanvasQTAgg as FigureCanvas
+from matplotlib.figure import Figure
+
+
+# -------- Renk tanimlari --------
+# uygulamanin genel renk semasini buradan yonetiyoruz
+KOYU_ARKAPLAN = "#0f0f14"
+ANA_ARKAPLAN = "#16161e"
+IKINCIL_ARKAPLAN = "#1c1c27"
+UCUNCUL_ARKAPLAN = "#22222f"
+KART_ARKAPLAN = "#1a1a25"
+YUKSELTI_ARKAPLAN = "#252535"
+
+INCE_KENAR = "#2a2a3a"
+NORMAL_KENAR = "#33334a"
+AKTIF_KENAR = "#4a4a6a"
+
+ANA_YAZI = "#e8e8f0"
+IKINCIL_YAZI = "#9898b0"
+SOLUK_YAZI = "#606078"
+
+MOR_VURGU = "#7c6fea"
+MOR_HOVER = "#9488f0"
+YESIL = "#5cb88a"
+KIRMIZI = "#e06070"
+MAVI = "#5a8fd8"
+TURUNCU = "#d8a050"
+
+
+def rengi_acikla(hex_renk, miktar):
+    """Verilen hex rengi biraz aciklatir (hover efektleri icin)"""
+    c = QColor(hex_renk)
+    h, s, l, a = c.getHslF()
+    c.setHslF(h, s, min(1.0, l + miktar / 100), a)
+    return c.name()
+
+def rengi_koyulastir(hex_renk, miktar):
+    """Verilen hex rengi biraz koyulastirir (basma efekti icin)"""
+    c = QColor(hex_renk)
+    h, s, l, a = c.getHslF()
+    c.setHslF(h, s, max(0.0, l - miktar / 100), a)
+    return c.name()
+
+
+def buton_stili_olustur(renk):
+    """
+    Butonlar icin stylesheet olusturur.
+    Her butonun kendi rengine gore hover ve pressed durumu olsun diye
+    dinamik olarak style uretiyoruz.
+    """
+    return f"""
+        QPushButton {{
+            background-color: {renk};
+            color: #ffffff;
+            border: none;
+            border-radius: 10px;
+            padding: 0 20px;
+            font-size: 13px;
+            font-weight: 600;
+        }}
+        QPushButton:hover {{
+            background-color: {rengi_acikla(renk, 18)};
+        }}
+        QPushButton:pressed {{
+            background-color: {rengi_koyulastir(renk, 15)};
+        }}
+        QPushButton:disabled {{
+            background-color: {UCUNCUL_ARKAPLAN};
+            color: {SOLUK_YAZI};
+        }}
+    """
+
+
+# goruntunun piksel dagilimini grafik olarak gosteren widget
+class HistogramAlani(QWidget):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+
+        # matplotlib figure olusturuyoruz
+        self.figur = Figure(figsize=(3.5, 1.8), dpi=100)
+        self.figur.patch.set_facecolor(KART_ARKAPLAN)
+        self.figur.subplots_adjust(left=0.08, right=0.96, top=0.90, bottom=0.12)
+
+        self.kanvas = FigureCanvas(self.figur)
+        self.kanvas.setStyleSheet(f"background-color: {KART_ARKAPLAN}; border: none;")
+
+        duzen = QVBoxLayout(self)
+        duzen.setContentsMargins(0, 0, 0, 0)
+        duzen.addWidget(self.kanvas)
+
+    def histogrami_guncelle(self, goruntu):
+        """Gelen goruntunun histogramini cizer"""
+        self.figur.clear()
+
+        if goruntu is None:
+            self.kanvas.draw()
+            return
+
+        eksen = self.figur.add_subplot(111)
+        eksen.set_facecolor(KART_ARKAPLAN)
+        eksen.tick_params(colors=SOLUK_YAZI, labelsize=6, length=2, width=0.5)
+
+        # eksen kenarlarini gizle, daha temiz dursun
+        for kenar in eksen.spines.values():
+            kenar.set_visible(False)
+        eksen.grid(True, alpha=0.06, color='white')
+
+        if len(goruntu.shape) == 3:
+            # renkli goruntude 3 kanal var: mavi, yesil, kirmizi
+            kanal_renkleri = ['#5a8fd8', '#5cb88a', '#e06070']
+            for i, kr in enumerate(kanal_renkleri):
+                hist = cv2.calcHist([goruntu], [i], None, [256], [0, 256])
+                eksen.fill_between(range(256), hist.flatten(), alpha=0.12, color=kr)
+                eksen.plot(hist, color=kr, linewidth=0.8, alpha=0.7)
+        else:
+            # gri goruntude tek kanal
+            hist = cv2.calcHist([goruntu], [0], None, [256], [0, 256])
+            eksen.fill_between(range(256), hist.flatten(), alpha=0.15, color=MOR_VURGU)
+            eksen.plot(hist, color=MOR_VURGU, linewidth=0.8, alpha=0.8)
+
+        eksen.set_xlim([0, 256])
+        eksen.set_ylim(bottom=0)
+        self.kanvas.draw()
+
+
+# goruntuleri gosteren ozel panel - QPainter ile cizim yapar
+class GoruntuPaneli(QFrame):
+    def __init__(self, baslik="", bos_mesaj="", parent=None):
+        super().__init__(parent)
+        self.baslik = baslik
+        self.bos_mesaj = bos_mesaj
+        self.piksel_haritasi = None  # QPixmap olarak tutulan goruntu
+        self.setMinimumSize(380, 300)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+
+    def goruntu_ayarla(self, cv_goruntu):
+        """OpenCV formatindaki goruntuyu panelde gostermek icin cevirir"""
+        if cv_goruntu is None:
+            self.piksel_haritasi = None
+            self.update()
+            return
+
+        yukseklik, genislik = cv_goruntu.shape[:2]
+
+        if len(cv_goruntu.shape) == 2:
+            # gri tonlama goruntu
+            q_img = QImage(cv_goruntu.data, genislik, yukseklik, genislik, QImage.Format_Grayscale8)
+        else:
+            # renkli goruntu - opencv BGR kullanir, Qt ise RGB ister
+            rgb = cv2.cvtColor(cv_goruntu, cv2.COLOR_BGR2RGB)
+            q_img = QImage(rgb.data, genislik, yukseklik, 3 * genislik, QImage.Format_RGB888)
+
+        self.piksel_haritasi = QPixmap.fromImage(q_img)
+        self.update()
+
+    def paintEvent(self, event):
+        """Panelin gorunumunu cizen fonksiyon"""
+        cizici = QPainter(self)
+        cizici.setRenderHint(QPainter.Antialiasing)
+        cizici.setRenderHint(QPainter.SmoothPixmapTransform)
+        alan = QRectF(self.rect())
+
+        # yuvarlak koseli arka plan
+        yol = QPainterPath()
+        yol.addRoundedRect(alan.adjusted(0.5, 0.5, -0.5, -0.5), 16, 16)
+        cizici.fillPath(yol, QColor(KOYU_ARKAPLAN))
+        cizici.setPen(QPen(QColor(INCE_KENAR), 1))
+        cizici.drawPath(yol)
+
+        if self.piksel_haritasi:
+            # goruntuyu panele sigdirarak ciz
+            bosluk = 8
+            goruntu_alani = alan.adjusted(bosluk, bosluk, -bosluk, -bosluk)
+            olcekli = self.piksel_haritasi.scaled(
+                int(goruntu_alani.width()), int(goruntu_alani.height()),
+                Qt.KeepAspectRatio, Qt.SmoothTransformation
+            )
+            # ortala
+            x = goruntu_alani.x() + (goruntu_alani.width() - olcekli.width()) / 2
+            y = goruntu_alani.y() + (goruntu_alani.height() - olcekli.height()) / 2
+
+            # yuvarlak koseli kirpma
+            kirpma = QPainterPath()
+            kirpma.addRoundedRect(QRectF(x, y, olcekli.width(), olcekli.height()), 10, 10)
+            cizici.setClipPath(kirpma)
+            cizici.drawPixmap(int(x), int(y), olcekli)
+            cizici.setClipping(False)
+        else:
+            # goruntu yokken bilgi mesaji goster
+            cizici.setPen(QPen(QColor(SOLUK_YAZI), 1))
+            font = cizici.font()
+            font.setPixelSize(13)
+            cizici.setFont(font)
+            cizici.drawText(alan, Qt.AlignCenter, self.bos_mesaj)
+
+        # sol ust koseye kucuk etiket
+        if self.baslik:
+            etiket = f"  {self.baslik}  "
+            font = cizici.font()
+            font.setPixelSize(10)
+            font.setBold(True)
+            cizici.setFont(font)
+            fm = cizici.fontMetrics()
+            tw = fm.horizontalAdvance(etiket)
+            th = fm.height() + 6
+
+            etiket_alani = QRectF(12, 10, tw, th)
+            etiket_yolu = QPainterPath()
+            etiket_yolu.addRoundedRect(etiket_alani, 6, 6)
+            cizici.fillPath(etiket_yolu, QColor(YUKSELTI_ARKAPLAN + "cc"))
+            cizici.setPen(QPen(QColor(NORMAL_KENAR), 0.5))
+            cizici.drawPath(etiket_yolu)
+            cizici.setPen(QColor(IKINCIL_YAZI))
+            cizici.drawText(etiket_alani, Qt.AlignCenter, etiket)
+
+        cizici.end()
+
+
+# parametre ayarlamak icin slider + etiket + deger gosteren kontrol
+class ParametreKontrol(QWidget):
+    def __init__(self, etiket_metni, minimum, maksimum, varsayilan, degisince=None, parent=None):
+        super().__init__(parent)
+
+        duzen = QHBoxLayout(self)
+        duzen.setContentsMargins(0, 0, 0, 0)
+        duzen.setSpacing(10)
+
+        # sol tarafta ne parametresi oldugunu gosteren yazi
+        self.etiket = QLabel(etiket_metni)
+        self.etiket.setFixedWidth(90)
+        self.etiket.setStyleSheet(f"font-size: 12px; color: {IKINCIL_YAZI};")
+        duzen.addWidget(self.etiket)
+
+        # ortada slider
+        self.slider = QSlider(Qt.Horizontal)
+        self.slider.setRange(minimum, maksimum)
+        self.slider.setValue(varsayilan)
+        self.slider.setStyleSheet(f"""
+            QSlider::groove:horizontal {{
+                height: 4px;
+                background: {YUKSELTI_ARKAPLAN};
+                border-radius: 2px;
+            }}
+            QSlider::handle:horizontal {{
+                background: {MOR_VURGU};
+                width: 14px; height: 14px;
+                margin: -5px 0;
+                border-radius: 7px;
+            }}
+            QSlider::handle:horizontal:hover {{
+                background: {MOR_HOVER};
+            }}
+            QSlider::sub-page:horizontal {{
+                background: {MOR_VURGU};
+                border-radius: 2px;
+            }}
+        """)
+        duzen.addWidget(self.slider, 1)
+
+        # sag tarafta anlik degeri gosteren sayi
+        self.deger_etiketi = QLabel(str(varsayilan))
+        self.deger_etiketi.setFixedWidth(42)
+        self.deger_etiketi.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self.deger_etiketi.setStyleSheet(f"""
+            font-size: 12px; font-weight: 600;
+            color: {MOR_VURGU};
+            font-family: 'Consolas', monospace;
+        """)
+        duzen.addWidget(self.deger_etiketi)
+
+        # slider hareket edince degeri guncelle
+        self.slider.valueChanged.connect(self._deger_degisti)
+
+        # disaridan verilen callback fonksiyonu
+        if degisince:
+            self.slider.valueChanged.connect(lambda: degisince())
+
+    def _deger_degisti(self, yeni_deger):
+        self.deger_etiketi.setText(str(yeni_deger))
+
+    def deger(self):
+        return self.slider.value()
+
+
+# ---------- ANA UYGULAMA PENCERESI ----------
+class AnaUygulama(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle("Görüntü İşleme")
+        self.setMinimumSize(1300, 780)
+        self.resize(1440, 880)
+
+        # kamera ve zamanlayici degiskenleri
+        self.kamera = None
+        self.zamanlayici = QTimer()
+        self.zamanlayici.timeout.connect(self.kare_yakala)
+
+        # goruntu verileri
+        self.mevcut_goruntu = None
+        self.islenmis_goruntu = None
+        self.kamera_acik = False
+        self.secili_filtre = "Orijinal"
+
+        # goz algilama icin haar cascade siniflandiricisini yukle
+        # opencv ile birlikte gelen hazir egitilmis model
+        self.goz_cascade = cv2.CascadeClassifier(cv2.data.haarcascades + 'haarcascade_eye.xml')
+        self.yuz_cascade = cv2.CascadeClassifier(cv2.data.haarcascades + 'haarcascade_frontalface_default.xml')
+
+        # arayuzu kur
+        self._stilleri_uygula()
+        self._arayuzu_olustur()
+        self._menuyu_olustur()
+
+        # durum cubugu
+        self.statusBar().showMessage("Hazır")
+        self.statusBar().setStyleSheet(f"""
+            QStatusBar {{
+                background: {KOYU_ARKAPLAN};
+                color: {SOLUK_YAZI};
+                border-top: 1px solid {INCE_KENAR};
+                font-size: 11px;
+                padding: 4px 12px;
+            }}
+        """)
+
+    # uygulamanin genel gorunumunu belirleyen CSS-benzeri stiller
+    def _stilleri_uygula(self):
+        self.setStyleSheet(f"""
+            QMainWindow {{ background: {ANA_ARKAPLAN}; }}
+            QWidget {{
+                background: transparent;
+                color: {ANA_YAZI};
+                font-family: 'Segoe UI', sans-serif;
+                font-size: 13px;
+            }}
+            QComboBox {{
+                background: {YUKSELTI_ARKAPLAN};
+                color: {ANA_YAZI};
+                border: 1px solid {NORMAL_KENAR};
+                border-radius: 10px;
+                padding: 8px 14px;
+                font-size: 13px;
+                min-height: 22px;
+            }}
+            QComboBox:hover {{ border-color: {MOR_VURGU}80; }}
+            QComboBox:focus {{ border-color: {MOR_VURGU}; }}
+            QComboBox::drop-down {{ border: none; width: 28px; }}
+            QComboBox::down-arrow {{
+                image: none;
+                border-left: 4px solid transparent;
+                border-right: 4px solid transparent;
+                border-top: 5px solid {SOLUK_YAZI};
+                margin-right: 8px;
+            }}
+            QComboBox QAbstractItemView {{
+                background: {UCUNCUL_ARKAPLAN};
+                color: {ANA_YAZI};
+                border: 1px solid {NORMAL_KENAR};
+                border-radius: 10px;
+                padding: 4px;
+                outline: none;
+                selection-background-color: {MOR_VURGU}30;
+            }}
+            QComboBox QAbstractItemView::item {{
+                padding: 6px 12px;
+                border-radius: 6px;
+                min-height: 28px;
+            }}
+            QCheckBox {{
+                color: {IKINCIL_YAZI};
+                font-size: 12px;
+                spacing: 8px;
+            }}
+            QCheckBox::indicator {{
+                width: 16px; height: 16px;
+                border-radius: 5px;
+                border: 1.5px solid {NORMAL_KENAR};
+                background: {YUKSELTI_ARKAPLAN};
+            }}
+            QCheckBox::indicator:hover {{ border-color: {MOR_VURGU}; }}
+            QCheckBox::indicator:checked {{
+                background: {MOR_VURGU};
+                border-color: {MOR_VURGU};
+            }}
+            QScrollArea {{ border: none; }}
+            QScrollBar:vertical {{
+                background: transparent; width: 6px; margin: 4px 2px;
+            }}
+            QScrollBar::handle:vertical {{
+                background: {NORMAL_KENAR}; border-radius: 3px; min-height: 30px;
+            }}
+            QScrollBar::handle:vertical:hover {{ background: {AKTIF_KENAR}; }}
+            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0; }}
+            QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{ background: transparent; }}
+            QMenuBar {{
+                background: {KOYU_ARKAPLAN}; color: {IKINCIL_YAZI};
+                border: none; padding: 2px 8px; font-size: 12px;
+            }}
+            QMenuBar::item {{ padding: 6px 12px; border-radius: 6px; }}
+            QMenuBar::item:selected {{ background: {YUKSELTI_ARKAPLAN}; color: {ANA_YAZI}; }}
+            QMenu {{
+                background: {UCUNCUL_ARKAPLAN}; color: {ANA_YAZI};
+                border: 1px solid {NORMAL_KENAR}; border-radius: 10px; padding: 6px;
+            }}
+            QMenu::item {{ padding: 8px 24px 8px 16px; border-radius: 6px; }}
+            QMenu::item:selected {{ background: {MOR_VURGU}25; }}
+            QMenu::separator {{ height: 1px; background: {INCE_KENAR}; margin: 4px 8px; }}
+        """)
+
+    # ust menudeki dosya ve yardim menulerini olustur
+    def _menuyu_olustur(self):
+        menu_cubugu = self.menuBar()
+
+        dosya = menu_cubugu.addMenu("Dosya")
+
+        ac = QAction("Görüntü Aç", self)
+        ac.setShortcut("Ctrl+O")
+        ac.triggered.connect(self.dosyadan_yukle)
+        dosya.addAction(ac)
+
+        kaydet = QAction("Kaydet", self)
+        kaydet.setShortcut("Ctrl+S")
+        kaydet.triggered.connect(self.goruntuyu_kaydet)
+        dosya.addAction(kaydet)
+
+        dosya.addSeparator()
+
+        cikis = QAction("Çıkış", self)
+        cikis.setShortcut("Ctrl+Q")
+        cikis.triggered.connect(self.close)
+        dosya.addAction(cikis)
+
+        yardim = menu_cubugu.addMenu("Yardım")
+        hakkinda = QAction("Hakkında", self)
+        hakkinda.triggered.connect(self._hakkinda_goster)
+        yardim.addAction(hakkinda)
+
+    # -------- ARAYUZ OLUSTURMA --------
+    # tum arayuz elemanlarini yerlestirir
+    def _arayuzu_olustur(self):
+        merkez = QWidget()
+        merkez.setStyleSheet(f"background: {ANA_ARKAPLAN};")
+        self.setCentralWidget(merkez)
+
+        ana_duzen = QHBoxLayout(merkez)
+        ana_duzen.setSpacing(0)
+        ana_duzen.setContentsMargins(0, 0, 0, 0)
+
+        # sol taraftaki kontrol panelini olustur
+        sol_panel = self._sol_paneli_olustur()
+        ana_duzen.addWidget(sol_panel)
+
+        # sol panel ile icerik arasina ince cizgi
+        ayirici = QFrame()
+        ayirici.setFixedWidth(1)
+        ayirici.setStyleSheet(f"background: {INCE_KENAR};")
+        ana_duzen.addWidget(ayirici)
+
+        # sag taraftaki goruntu gosterim alanini olustur
+        icerik = self._icerik_alanini_olustur()
+        ana_duzen.addWidget(icerik, 1)
+
+    def _bolum_basligi(self, metin):
+        """Sol paneldeki bolum basliklarini olusturur (KAYNAK, FILTRE vs.)"""
+        etiket = QLabel(metin)
+        etiket.setStyleSheet(f"""
+            font-size: 11px; font-weight: 700;
+            color: {SOLUK_YAZI};
+            letter-spacing: 1.5px;
+            padding: 4px 0;
+        """)
+        return etiket
+
+    def _sol_paneli_olustur(self):
+        """Butonlar, filtre secimi, parametre slider'lari ve histogram iceren sol panel"""
+        panel = QWidget()
+        panel.setFixedWidth(310)
+        panel.setStyleSheet(f"QWidget {{ background: {IKINCIL_ARKAPLAN}; }}")
+
+        ana = QVBoxLayout(panel)
+        ana.setSpacing(6)
+        ana.setContentsMargins(16, 16, 16, 16)
+
+        # scroll icinde olacak icerik (cok fazla kontrol olunca kaydirmak icin)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+
+        icerik = QWidget()
+        duzen = QVBoxLayout(icerik)
+        duzen.setSpacing(10)
+        duzen.setContentsMargins(0, 0, 4, 0)
+        scroll.setWidget(icerik)
+
+        # -- Kamera ve dosya butonlari --
+        duzen.addWidget(self._bolum_basligi("KAYNAK"))
+
+        buton_izgara = QGridLayout()
+        buton_izgara.setSpacing(8)
+
+        # baslat butonu: kamerayi acar
+        self.btn_baslat = QPushButton("▶  Başlat")
+        self.btn_baslat.setFixedHeight(40)
+        self.btn_baslat.setCursor(Qt.PointingHandCursor)
+        self.btn_baslat.setStyleSheet(buton_stili_olustur(YESIL))
+        self.btn_baslat.clicked.connect(self.kamerayi_baslat)
+        buton_izgara.addWidget(self.btn_baslat, 0, 0)
+
+        # durdur butonu: kamerayi kapatir
+        self.btn_durdur = QPushButton("■  Durdur")
+        self.btn_durdur.setFixedHeight(40)
+        self.btn_durdur.setCursor(Qt.PointingHandCursor)
+        self.btn_durdur.setStyleSheet(buton_stili_olustur(KIRMIZI))
+        self.btn_durdur.setEnabled(False)
+        self.btn_durdur.clicked.connect(self.kamerayi_durdur)
+        buton_izgara.addWidget(self.btn_durdur, 0, 1)
+
+        # dosya ac butonu: bilgisayardan goruntu secer
+        self.btn_dosya_ac = QPushButton("◫  Dosya Aç")
+        self.btn_dosya_ac.setFixedHeight(40)
+        self.btn_dosya_ac.setCursor(Qt.PointingHandCursor)
+        self.btn_dosya_ac.setStyleSheet(buton_stili_olustur(MAVI))
+        self.btn_dosya_ac.clicked.connect(self.dosyadan_yukle)
+        buton_izgara.addWidget(self.btn_dosya_ac, 1, 0)
+
+        # kaydet butonu: islenmis goruntuyu diske yazar
+        self.btn_kaydet = QPushButton("◧  Kaydet")
+        self.btn_kaydet.setFixedHeight(40)
+        self.btn_kaydet.setCursor(Qt.PointingHandCursor)
+        self.btn_kaydet.setStyleSheet(buton_stili_olustur(TURUNCU))
+        self.btn_kaydet.clicked.connect(self.goruntuyu_kaydet)
+        buton_izgara.addWidget(self.btn_kaydet, 1, 1)
+
+        duzen.addLayout(buton_izgara)
+        duzen.addSpacing(6)
+
+        # -- Filtre secim listesi --
+        duzen.addWidget(self._bolum_basligi("FİLTRE"))
+
+        self.filtre_listesi = QComboBox()
+
+        # filtreleri kategorilere ayirarak ekliyoruz
+        filtre_isimleri = [
+            "Orijinal",
+            "─── Temel ───",
+            "Gri Tonlama",
+            "Negatif (Ters Çevirme)",
+            "─── Bulanıklaştırma ───",
+            "Gauss Bulanıklaştırma",
+            "─── Kenar Algılama ───",
+            "Kenar Algılama (Canny)",
+            "─── Geliştirme ───",
+            "Keskinleştirme",
+            "─── Eşikleme ───",
+            "Eşikleme (Threshold)",
+            "─── Efektler ───",
+            "Karikatür Efekti",
+            "Kalem Çizimi (Sketch)",
+            "Pikselleştirme"
+        ]
+        for isim in filtre_isimleri:
+            self.filtre_listesi.addItem(isim)
+            # kategori basliklarini tiklanamazlastiralim
+            if isim.startswith("───"):
+                self.filtre_listesi.model().item(self.filtre_listesi.count() - 1).setEnabled(False)
+
+        self.filtre_listesi.currentTextChanged.connect(self._filtre_degisti)
+        duzen.addWidget(self.filtre_listesi)
+        duzen.addSpacing(6)
+
+        # -- Filtre parametreleri --
+        # her filtre icin farkli anlama gelen iki parametre slider'i var
+        duzen.addWidget(self._bolum_basligi("PARAMETRELER"))
+
+        self.parametre1 = ParametreKontrol("Parametre 1", 1, 50, 5, degisince=self._filtreyi_tekrar_uygula)
+        duzen.addWidget(self.parametre1)
+
+        self.parametre2 = ParametreKontrol("Parametre 2", 0, 255, 100, degisince=self._filtreyi_tekrar_uygula)
+        duzen.addWidget(self.parametre2)
+
+        # ince ayirici cizgi
+        cizgi = QFrame()
+        cizgi.setFixedHeight(1)
+        cizgi.setStyleSheet(f"background: {INCE_KENAR};")
+        duzen.addSpacing(2)
+        duzen.addWidget(cizgi)
+        duzen.addSpacing(2)
+
+        # parlaklik ve kontrast her filtrede gecerli
+        self.parlaklik = ParametreKontrol("Parlaklık", -100, 100, 0, degisince=self._filtreyi_tekrar_uygula)
+        duzen.addWidget(self.parlaklik)
+
+        self.kontrast = ParametreKontrol("Kontrast", 10, 30, 10, degisince=self._filtreyi_tekrar_uygula)
+        duzen.addWidget(self.kontrast)
+
+        # gri cevirmek icin checkbox
+        self.gri_kutusu = QCheckBox("Gri tonlamaya dönüştür")
+        self.gri_kutusu.stateChanged.connect(self._filtreyi_tekrar_uygula)
+        duzen.addWidget(self.gri_kutusu)
+
+        # goz algilama ozelligi icin checkbox
+        self.goz_algilama_kutusu = QCheckBox("Göz algılama (kırmızı işaret)")
+        self.goz_algilama_kutusu.stateChanged.connect(self._filtreyi_tekrar_uygula)
+        duzen.addWidget(self.goz_algilama_kutusu)
+        duzen.addSpacing(6)
+
+        # -- Histogram grafigi --
+        duzen.addWidget(self._bolum_basligi("HİSTOGRAM"))
+
+        self.histogram = HistogramAlani()
+        self.histogram.setFixedHeight(140)
+        duzen.addWidget(self.histogram)
+
+        duzen.addStretch()
+
+        # en altta goruntu boyutu/kanal bilgisi
+        self.bilgi_etiketi = QLabel("–")
+        self.bilgi_etiketi.setStyleSheet(f"""
+            font-size: 10px; color: {SOLUK_YAZI};
+            font-family: 'Consolas', monospace;
+            padding: 8px;
+            background: {KOYU_ARKAPLAN};
+            border: 1px solid {INCE_KENAR};
+            border-radius: 8px;
+        """)
+        self.bilgi_etiketi.setAlignment(Qt.AlignCenter)
+        duzen.addWidget(self.bilgi_etiketi)
+
+        ana.addWidget(scroll, 1)
+        return panel
+
+    def _icerik_alanini_olustur(self):
+        """Orijinal ve islenmis goruntulerin yan yana gosterildigi alan"""
+        alan = QWidget()
+        alan.setStyleSheet(f"background: {ANA_ARKAPLAN};")
+        duzen = QVBoxLayout(alan)
+        duzen.setSpacing(12)
+        duzen.setContentsMargins(20, 16, 20, 16)
+
+        # iki goruntu panelini yan yana koy
+        panel_duzen = QHBoxLayout()
+        panel_duzen.setSpacing(14)
+
+        # sol: orijinal goruntu
+        sol_kolon = QVBoxLayout()
+        sol_kolon.setSpacing(6)
+        orijinal_baslik = QLabel("Orijinal")
+        orijinal_baslik.setStyleSheet(f"font-size: 12px; font-weight: 600; color: {SOLUK_YAZI};")
+        sol_kolon.addWidget(orijinal_baslik)
+
+        self.orijinal_panel = GoruntuPaneli("KAYNAK", "Kamerayı başlatın veya\nbir görüntü yükleyin")
+        sol_kolon.addWidget(self.orijinal_panel, 1)
+        panel_duzen.addLayout(sol_kolon, 1)
+
+        # arada ok isareti
+        ok = QLabel("→")
+        ok.setStyleSheet(f"font-size: 22px; color: {SOLUK_YAZI};")
+        ok.setAlignment(Qt.AlignCenter)
+        ok.setFixedWidth(30)
+        panel_duzen.addWidget(ok)
+
+        # sag: islenmis goruntu
+        sag_kolon = QVBoxLayout()
+        sag_kolon.setSpacing(6)
+        islenmis_baslik = QLabel("İşlenmiş")
+        islenmis_baslik.setStyleSheet(f"font-size: 12px; font-weight: 600; color: {SOLUK_YAZI};")
+        sag_kolon.addWidget(islenmis_baslik)
+
+        self.islenmis_panel = GoruntuPaneli("ÇIKTI", "Bir filtre seçin")
+        sag_kolon.addWidget(self.islenmis_panel, 1)
+        panel_duzen.addLayout(sag_kolon, 1)
+
+        duzen.addLayout(panel_duzen, 1)
+
+        # en altta secili filtrenin aciklamasi
+        self.filtre_aciklama = QLabel("Orijinal görüntü gösteriliyor.")
+        self.filtre_aciklama.setWordWrap(True)
+        self.filtre_aciklama.setStyleSheet(f"""
+            background: {IKINCIL_ARKAPLAN};
+            border: 1px solid {INCE_KENAR};
+            border-radius: 10px;
+            padding: 10px 16px;
+            font-size: 12px;
+            color: {IKINCIL_YAZI};
+        """)
+        duzen.addWidget(self.filtre_aciklama)
+
+        return alan
+
+
+    # ========== KAMERA ISLEMLERI ==========
+
+    def kamerayi_baslat(self):
+        """Kamerayi acar ve goruntu almaya baslar"""
+        self.kamera = cv2.VideoCapture(0)
+
+        if not self.kamera.isOpened():
+            QMessageBox.warning(self, "Hata", "Kamera açılamadı!\nKameranızın bağlı olduğundan emin olun.")
+            self.kamera = None
+            return
+
+        # kamera cozunurlugunu ayarla
+        self.kamera.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
+        self.kamera.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
+
+        self.kamera_acik = True
+        self.zamanlayici.start(33)  # yaklasik 30 fps
+
+        # buton durumlarini guncelle
+        self.btn_baslat.setEnabled(False)
+        self.btn_durdur.setEnabled(True)
+        self.btn_dosya_ac.setEnabled(False)
+        self.statusBar().showMessage("Kamera aktif")
+
+    def kamerayi_durdur(self):
+        """Kamerayi kapatir ve kaynaklari serbest birakir"""
+        self.kamera_acik = False
+        self.zamanlayici.stop()
+
+        if self.kamera:
+            self.kamera.release()
+            self.kamera = None
+
+        self.btn_baslat.setEnabled(True)
+        self.btn_durdur.setEnabled(False)
+        self.btn_dosya_ac.setEnabled(True)
+        self.statusBar().showMessage("Kamera durduruldu")
+
+    def kare_yakala(self):
+        """Zamanlayici her tetiklendiginde kameradan bir kare alir ve isler"""
+        if not self.kamera or not self.kamera.isOpened():
+            return
+
+        basarili, kare = self.kamera.read()
+        if not basarili:
+            return
+
+        self.mevcut_goruntu = kare
+
+        # goz algilama aciksa orijinal goruntude de gozleri isaretle
+        gosterilecek_orijinal = kare.copy()
+        if self.goz_algilama_kutusu.isChecked():
+            gosterilecek_orijinal = self._gozleri_isaretle(gosterilecek_orijinal)
+        self.orijinal_panel.goruntu_ayarla(gosterilecek_orijinal)
+
+        # secili filtreyi uygula
+        sonuc = self._filtreyi_uygula(kare)
+
+        # filtre sonucunda da goz isareti gosterelim (renkli goruntuyse)
+        if self.goz_algilama_kutusu.isChecked() and len(sonuc.shape) == 3:
+            sonuc = self._gozleri_isaretle(sonuc)
+
+        self.islenmis_goruntu = sonuc
+        self.islenmis_panel.goruntu_ayarla(sonuc)
+
+        # histogram ve bilgiyi guncelle
+        self.histogram.histogrami_guncelle(sonuc)
+        self._bilgiyi_guncelle(kare)
+
+
+    # ========== DOSYA ISLEMLERI ==========
+
+    def dosyadan_yukle(self):
+        """Dosya secme diyalogu acar ve secilen goruntuyu yukler"""
+        if self.kamera_acik:
+            self.kamerayi_durdur()
+
+        dosya_yolu, _ = QFileDialog.getOpenFileName(
+            self, "Görüntü Seç", "",
+            "Görüntü Dosyaları (*.png *.jpg *.jpeg *.bmp *.tiff *.webp);;Tüm Dosyalar (*)"
+        )
+
+        if not dosya_yolu:
+            return
+
+        goruntu = cv2.imread(dosya_yolu)
+        if goruntu is None:
+            QMessageBox.warning(self, "Hata", "Görüntü yüklenemedi!")
+            return
+
+        self.mevcut_goruntu = goruntu
+
+        # orijinal goruntuyu gosterirken goz isareti varsa ekle
+        gosterilecek = goruntu.copy()
+        if self.goz_algilama_kutusu.isChecked():
+            gosterilecek = self._gozleri_isaretle(gosterilecek)
+        self.orijinal_panel.goruntu_ayarla(gosterilecek)
+
+        sonuc = self._filtreyi_uygula(goruntu)
+        if self.goz_algilama_kutusu.isChecked() and len(sonuc.shape) == 3:
+            sonuc = self._gozleri_isaretle(sonuc)
+
+        self.islenmis_goruntu = sonuc
+        self.islenmis_panel.goruntu_ayarla(sonuc)
+
+        self.histogram.histogrami_guncelle(sonuc)
+        self._bilgiyi_guncelle(goruntu)
+
+        # durum cubuğunda dosya adini goster
+        dosya_adi = dosya_yolu.replace("/", "\\").split("\\")[-1]
+        self.statusBar().showMessage(f"Yüklendi: {dosya_adi}")
+
+    def goruntuyu_kaydet(self):
+        """Islenmis goruntuyu diske kaydeder"""
+        if self.islenmis_goruntu is None:
+            QMessageBox.information(self, "Bilgi", "Kaydedilecek görüntü yok!")
+            return
+
+        dosya_yolu, _ = QFileDialog.getSaveFileName(
+            self, "Kaydet", "islenmis_goruntu.png",
+            "PNG (*.png);;JPEG (*.jpg);;BMP (*.bmp)"
+        )
+
+        if dosya_yolu:
+            cv2.imwrite(dosya_yolu, self.islenmis_goruntu)
+            dosya_adi = dosya_yolu.replace("/", "\\").split("\\")[-1]
+            self.statusBar().showMessage(f"Kaydedildi: {dosya_adi}")
+
+
+    # ========== FILTRE ISLEMLERI ==========
+
+    def _filtre_degisti(self, yeni_filtre):
+        """Kullanici farkli bir filtre sectiginde cagirilir"""
+        if yeni_filtre.startswith("───"):
+            return  # kategori basliklari tiklaninca birsey yapma
+
+        self.secili_filtre = yeni_filtre
+        self._aciklamayi_guncelle(yeni_filtre)
+        self._filtreyi_tekrar_uygula()
+
+    def _filtreyi_tekrar_uygula(self):
+        """Kamera kapali iken mevcut goruntuye filtreyi tekrar uygular"""
+        if self.kamera_acik or self.mevcut_goruntu is None:
+            return
+
+        # orijinal paneli de guncelle (goz algilama acilip kapanabilir)
+        gosterilecek = self.mevcut_goruntu.copy()
+        if self.goz_algilama_kutusu.isChecked():
+            gosterilecek = self._gozleri_isaretle(gosterilecek)
+        self.orijinal_panel.goruntu_ayarla(gosterilecek)
+
+        sonuc = self._filtreyi_uygula(self.mevcut_goruntu)
+        if self.goz_algilama_kutusu.isChecked() and len(sonuc.shape) == 3:
+            sonuc = self._gozleri_isaretle(sonuc)
+
+        self.islenmis_goruntu = sonuc
+        self.islenmis_panel.goruntu_ayarla(sonuc)
+        self.histogram.histogrami_guncelle(sonuc)
+
+    def _gozleri_isaretle(self, goruntu):
+        """Goruntudeki yuzleri ve gozleri bulur, gozlerin uzerine kirmizi isaret cizer"""
+        if goruntu is None:
+            return None
+        
+        # isaretleme yapmak icin kopya aliyoruz
+        isaretli_goruntu = goruntu.copy()
+        
+        # haar cascade gri goruntulerde calisir
+        gri = cv2.cvtColor(isaretli_goruntu, cv2.COLOR_BGR2GRAY) if len(isaretli_goruntu.shape) == 3 else isaretli_goruntu.copy()
+        
+        # yuzleri bul
+        yuzler = self.yuz_cascade.detectMultiScale(gri, scaleFactor=1.3, minNeighbors=5, minSize=(30, 30))
+        
+        for (x, y, w, h) in yuzler:
+            # yuzun oldugu bölgeyi (ROI - Region of Interest) kes
+            yuz_gri = gri[y:y+h, x:x+w]
+            yuz_renkli = isaretli_goruntu[y:y+h, x:x+w]
+            
+            # yuz bolgesi icinde gozleri ara
+            gozler = self.goz_cascade.detectMultiScale(yuz_gri, scaleFactor=1.1, minNeighbors=10, minSize=(15, 15))
+            
+            for (ex, ey, ew, eh) in gozler:
+                # goz merkezini bul
+                merkez_x = ex + ew // 2
+                merkez_y = ey + eh // 2
+                
+                # kirmizi renk (BGR)
+                kirmizi = (0, 0, 255)
+                kalinlik = 2
+                
+                # goz etrafina yuvarlak ciz
+                yaricap = int(round((ew + eh) * 0.25))
+                cv2.circle(yuz_renkli, (merkez_x, merkez_y), yaricap, kirmizi, kalinlik)
+                
+                # ortasina bir de arti (+) isareti koyalim ki yapay zeka oldugu anlasilmasin,
+                # daha profesyonel bir "hedefleme" efekti olsun
+                uzunluk = 8
+                cv2.line(yuz_renkli, (merkez_x - uzunluk, merkez_y), (merkez_x + uzunluk, merkez_y), kirmizi, 1)
+                cv2.line(yuz_renkli, (merkez_x, merkez_y - uzunluk), (merkez_x, merkez_y + uzunluk), kirmizi, 1)
+
+        return isaretli_goruntu
+
+    def _filtreyi_uygula(self, goruntu):
+        """
+        Ana filtre isleme fonksiyonu.
+        Once parlaklik/kontrast ayarlarini uygular,
+        sonra secili filtreye gore islemi yapar.
+        """
+        if goruntu is None:
+            return None
+
+        img = goruntu.copy()
+
+        # parlaklik ve kontrast her zaman onceden uygulanir
+        parlaklik_degeri = self.parlaklik.deger()
+        kontrast_degeri = self.kontrast.deger() / 10.0
+
+        if parlaklik_degeri != 0 or kontrast_degeri != 1.0:
+            img = cv2.convertScaleAbs(img, alpha=kontrast_degeri, beta=parlaklik_degeri)
+
+        # gri tonlama kutusunu isarelediyse once griye cevir
+        if self.gri_kutusu.isChecked() and self.secili_filtre != "Gri Tonlama":
+            img = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+            img = cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
+
+        p1 = self.parametre1.deger()
+        p2 = self.parametre2.deger()
+
+        try:
+            return self._filtre_isle(img, self.secili_filtre, p1, p2)
+        except Exception as hata:
+            self.statusBar().showMessage(f"Filtre hatası: {hata}")
+            return img
+
+    def _filtre_isle(self, img, filtre_adi, p1, p2):
+        """Her filtrenin opencv islemlerini yapar"""
+
+        # goruntudeki hicbir seyi degistirme
+        if filtre_adi == "Orijinal":
+            return img
+
+        # renk bilgisini kaldir, tek kanal yap
+        if filtre_adi == "Gri Tonlama":
+            return cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+
+        # gaussian cekirdegi ile yumusatma (gurultu azaltir)
+        if filtre_adi == "Gauss Bulanıklaştırma":
+            boyut = p1 * 2 + 1  # cekirdek boyutu tek sayi olmali
+            return cv2.GaussianBlur(img, (boyut, boyut), 0)
+
+        # medyan, bilateral vb silindi, sadece kalanlar islenecek
+
+        # canny kenar algilama: iki esik degeri ile calisir
+        if filtre_adi == "Kenar Algılama (Canny)":
+            gri = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if len(img.shape) == 3 else img
+            return cv2.Canny(gri, p1 * 2, max(p1 * 2 + 1, p2))
+
+        # keskinlestirme cekirdegi: detaylari belirginlestirir
+        if filtre_adi == "Keskinleştirme":
+            cekirdek = np.array([[0, -1, 0], [-1, 5, -1], [0, -1, 0]])
+            return cv2.filter2D(img, -1, cekirdek)
+
+        # piksel degerlerini tersine cevirir
+        if filtre_adi == "Negatif (Ters Çevirme)":
+            return cv2.bitwise_not(img)
+
+        # esik degerine gore siyah-beyaz yapar
+        if filtre_adi == "Eşikleme (Threshold)":
+            gri = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if len(img.shape) == 3 else img
+            _, sonuc = cv2.threshold(gri, p2, 255, cv2.THRESH_BINARY)
+            return sonuc
+
+        # karikatur gorunumu: bilateral filtre + kenar birlesimi
+        if filtre_adi == "Karikatür Efekti":
+            gri = cv2.medianBlur(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY), 5)
+            kenarlar = cv2.adaptiveThreshold(gri, 255, cv2.ADAPTIVE_THRESH_MEAN_C, cv2.THRESH_BINARY, 9, 9)
+            renkli = cv2.bilateralFilter(img, 9, 300, 300)
+            return cv2.bitwise_and(renkli, renkli, mask=kenarlar)
+
+        # kalem cizimi efekti (dodge ve burn teknigi)
+        if filtre_adi == "Kalem Çizimi (Sketch)":
+            gri = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if len(img.shape) == 3 else img
+            ters = cv2.bitwise_not(gri)
+            bulanik = cv2.GaussianBlur(ters, (21, 21), 0)
+            return cv2.divide(gri, 255 - bulanik, scale=256)
+
+        # goruntuyu piksellestirir (mozaik efekti)
+        if filtre_adi == "Pikselleştirme":
+            y, x = img.shape[:2]
+            piksel = max(2, p1)
+            kucuk = cv2.resize(img, (max(1, x // piksel), max(1, y // piksel)), interpolation=cv2.INTER_LINEAR)
+            return cv2.resize(kucuk, (x, y), interpolation=cv2.INTER_NEAREST)
+
+        return img
+
+    def _aciklamayi_guncelle(self, filtre_adi):
+        """Alt kisimdaki filtre aciklama metnini gunceller"""
+        aciklamalar = {
+            "Orijinal": "Orijinal görüntü gösteriliyor.",
+            "Gri Tonlama": "Renk bilgisi kaldırılarak tek kanallı görüntü elde edilir.",
+            "Gauss Bulanıklaştırma": "Gaussian çekirdeği ile konvolüsyon tabanlı yumuşatma.",
+            "Kenar Algılama (Canny)": "Çok aşamalı Canny kenar algılama algoritması.",
+            "Keskinleştirme": "Çekirdek ile detayları belirginleştirme.",
+            "Negatif (Ters Çevirme)": "Piksel değerleri tersine çevrilir.",
+            "Eşikleme (Threshold)": "Eşik değerine göre siyah-beyaz dönüşüm.",
+            "Karikatür Efekti": "Bilateral filtre ve kenar algılama birleşimi.",
+            "Kalem Çizimi (Sketch)": "Kalem çizimi görünümü.",
+            "Pikselleştirme": "Mozaik efekti."
+        }
+        aciklama = aciklamalar.get(filtre_adi, "")
+        self.filtre_aciklama.setText(f"{filtre_adi}: {aciklama}")
+
+    def _bilgiyi_guncelle(self, goruntu):
+        """Sol paneldeki goruntu boyutu bilgisini gunceller"""
+        if goruntu is None:
+            return
+        y, x = goruntu.shape[:2]
+        kanal = goruntu.shape[2] if len(goruntu.shape) == 3 else 1
+        self.bilgi_etiketi.setText(f"{x}×{y}  |  {kanal} kanal  |  {goruntu.dtype}")
+
+    def _hakkinda_goster(self):
+        QMessageBox.about(self, "Hakkında",
+            "<p>Python, PyQt5, OpenCV, NumPy, Matplotlib</p>"
+            "<p style='color:#888'>Geliştirici: Orkun</p>")
+
+    def closeEvent(self, event):
+        """Pencere kapatilirken kamerayi duzgünce kapat"""
+        self.kamerayi_durdur()
+        event.accept()
+
+
+# ---------- PROGRAMI BASLAT ----------
+if __name__ == "__main__":
+    uygulama = QApplication(sys.argv)
+    uygulama.setStyle("Fusion")
+
+    # koyu tema icin palette ayarlari
+    palet = QPalette()
+    palet.setColor(QPalette.Window, QColor(ANA_ARKAPLAN))
+    palet.setColor(QPalette.WindowText, QColor(ANA_YAZI))
+    palet.setColor(QPalette.Base, QColor(KOYU_ARKAPLAN))
+    palet.setColor(QPalette.AlternateBase, QColor(IKINCIL_ARKAPLAN))
+    palet.setColor(QPalette.ToolTipBase, QColor(UCUNCUL_ARKAPLAN))
+    palet.setColor(QPalette.ToolTipText, QColor(ANA_YAZI))
+    palet.setColor(QPalette.Text, QColor(ANA_YAZI))
+    palet.setColor(QPalette.Button, QColor(YUKSELTI_ARKAPLAN))
+    palet.setColor(QPalette.ButtonText, QColor(ANA_YAZI))
+    palet.setColor(QPalette.Link, QColor(MOR_VURGU))
+    palet.setColor(QPalette.Highlight, QColor(MOR_VURGU))
+    palet.setColor(QPalette.HighlightedText, QColor("#ffffff"))
+    uygulama.setPalette(palet)
+
+    pencere = AnaUygulama()
+    pencere.show()
+
+    sys.exit(uygulama.exec_())
