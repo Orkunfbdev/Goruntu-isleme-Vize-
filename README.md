@@ -11,7 +11,7 @@ Projeyi çalıştırmak için sisteminizde sadece **Python** yüklü olması yet
 
 ### Windows İçin:
 ```cmd
-pip install -r requirements.txt
+python -m pip install -r requirements.txt
 python main.py
 ```
 

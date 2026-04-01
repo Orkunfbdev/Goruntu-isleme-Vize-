@@ -1,4 +1,4 @@
-# 🖼️ Görüntü İşleme Uygulaması — Proje Raporu
+# 🖼️ Görüntü İşleme Uygulaması — Vize Projesi Raporu
 
 ## 1. Proje Bilgileri
 
@@ -6,200 +6,74 @@
 |---|---|
 | **Proje Adı** | Görüntü İşleme Uygulaması |
 | **Geliştirici** | Orkun |
-| **Tarih** | Nisan 2026 |
+| **Ders** | Görüntü İşleme |
 | **Programlama Dili** | Python 3 |
 | **Arayüz Kütüphanesi** | PyQt5 |
 | **Görüntü İşleme** | OpenCV (cv2) |
-| **Ek Kütüphaneler** | NumPy, Matplotlib, Pillow |
+| **Ek Kütüphaneler** | NumPy, Matplotlib |
 
 ---
 
 ## 2. Projenin Amacı
-
-Bu proje, görüntü işleme tekniklerini grafiksel bir kullanıcı arayüzü (GUI) üzerinden kullanıcıya sunmak amacıyla geliştirilmiştir. Uygulama, hem dosyadan yüklenen görüntüler üzerinde hem de kameradan alınan canlı görüntüler üzerinde **gerçek zamanlı** filtre uygulanmasını sağlar.
+Bu proje, görüntü işleme tekniklerini grafiksel bir kullanıcı arayüzü (GUI) üzerinden (konsol uygulaması olmadan) profesyonel bir şekilde kullanıcıya sunmak amacıyla geliştirilmiştir. Uygulama, hem dosyadan yüklenen bilgisayardaki görüntüler üzerinde hem de kameradan alınan canlı görüntüler üzerinde **gerçek zamanlı** işlemler, analizler ve yapay zeka nesne tespitleri (insan gözü hedefleme) yapılmasına imkan tanımaktadır. 
 
 ---
 
-## 3. Kullanılan Teknolojiler ve Kütüphaneler
+## 3. Kurulum ve Çalıştırma (Hızlı Kullanım)
+Farklı işletim sistemlerinde sorunsuzca çalıştırabilmeniz için komutlar aşağıda verilmiştir.
 
-### 3.1 PyQt5 (Arayüz)
-- Modern, karanlık tema (Catppuccin Mocha) ile tasarlanmış kullanıcı arayüzü
-- Menü çubuğu, durum çubuğu, grup kutuları ve slider bileşenleri
-- Responsive (duyarlı) tasarım
+### Windows İçin:
+Terminal ekranına aşağıdaki iki komutu kopyalayıp yapıştırınız:
+```cmd
+python -m pip install -r requirements.txt
+python main.py
+```
 
-### 3.2 OpenCV (Görüntü İşleme)
-- Kamera erişimi ve kare yakalama
-- 25+ farklı görüntü işleme filtresi
-- Renk uzayı dönüşümleri
-- Morfolojik işlemler
-
-### 3.3 NumPy
-- Matris/dizi işlemleri
-- Çekirdek (kernel) tanımları
-- Piksel düzeyinde matematiksel işlemler
-
-### 3.4 Matplotlib
-- Histogram görselleştirme
-- Gerçek zamanlı grafik güncelleme
+### Mac / Linux İçin:
+Terminal ekranına aşağıdaki iki komutu kopyalayıp yapıştırınız:
+```bash
+pip3 install -r requirements.txt
+python3 main.py
+```
 
 ---
 
 ## 4. Uygulama Özellikleri
 
 ### 4.1 Kamera Desteği
-- **Başlat** butonu ile kamera açılır ve canlı görüntü alınır (~30 FPS)
-- **Durdur** butonu ile kamera durdurulur ve kaynaklar serbest bırakılır
-- Kamera açılamadığında kullanıcıya uyarı mesajı gösterilir
+- **Başlat** butonu ile kamera açılır ve seri bir hızda (30 FPS) canlı görüntü alınır.
+- **Durdur** butonu ile aktif donanım bağlantısı kapatılır.
 
 ### 4.2 Görüntü Dosyası İşleme
-- PNG, JPG, JPEG, BMP, TIFF, WebP formatlarını destekler
-- Dosya diyaloğu ile kolay seçim
-- İşlenmiş görüntüyü farklı formatlarda kaydetme
+- PNG, JPG, JPEG, BMP türündeki dosyalar desteklenir ve diske aynı formatlarda kayıt yapılabilir.
 
-### 4.3 Filtreler (25 Adet)
+### 4.3 Yapay Zeka ile Göz Algılama (Bonus)
+- Görüntüdeki yüz ve göz bölgesini `Haar Cascade` derin öğrenme sınıflandırıcısıyla eşzamanlı tespit edip hedefler. Sol kısımdaki "Göz algılama" kutucuğu ile istenildiği zaman açılıp kapatılabilir.
 
-| # | Filtre | Açıklama |
-|---|--------|----------|
-| 1 | Orijinal | İşlem uygulanmaz |
-| 2 | Gri Tonlama | BGR → Grayscale dönüşümü |
-| 3 | Gauss Bulanıklaştırma | Gaussian kernel ile yumuşatma |
-| 4 | Medyan Bulanıklaştırma | Medyan filtresi (tuz-biber gürültüsü) |
-| 5 | Bilateral Filtre | Kenar koruyucu yumuşatma |
-| 6 | Kenar Algılama (Canny) | Canny edge detection |
-| 7 | Kenar Algılama (Sobel) | Sobel gradyan operatörü |
-| 8 | Kenar Algılama (Laplacian) | İkinci türev tabanlı kenar algılama |
-| 9 | Keskinleştirme | Sharpening kernel |
-| 10 | Kabartma (Emboss) | 3D kabartma efekti |
-| 11 | Negatif (Ters Çevirme) | Bitwise NOT |
-| 12 | Eşikleme (Threshold) | Binary thresholding |
-| 13 | Adaptif Eşikleme | Bölgesel adaptive thresholding |
-| 14 | Histogram Eşitleme | Kontrast iyileştirme (YCrCb) |
-| 15 | Sepia Filtresi | Vintage efekti |
-| 16 | Karikatür Efekti | Bilateral + edge combination |
-| 17 | Kalem Çizimi (Sketch) | Pencil sketch efekti |
-| 18 | Morfolojik Genişletme | Dilation |
-| 19 | Morfolojik Aşındırma | Erosion |
-| 20 | Morfolojik Açma | Opening (Erosion + Dilation) |
-| 21 | Morfolojik Kapama | Closing (Dilation + Erosion) |
-| 22 | HSV Dönüşümü | BGR → HSV renk uzayı |
-| 23 | LAB Dönüşümü | BGR → CIE LAB renk uzayı |
-| 24 | Pikselleştirme | Mozaik efekti |
-| 25 | Renk Azaltma | Poster efekti (renk kuantizasyonu) |
+### 4.4 İstenilen Filtreler (Temel ve Efektler)
 
-### 4.4 Parametre Ayarları
-- **Parametre 1:** Çekirdek boyutu, eşik değeri vb. (filtreye göre değişir)
-- **Parametre 2:** Üst eşik, sigma, iterasyon sayısı vb.
-- **Parlaklık:** -100 ile +100 arası ayarlanabilir
-- **Kontrast:** 1.0x – 3.0x arası ayarlanabilir
-- **Gri Tonlama Checkbox:** Herhangi bir filtreyle birlikte gri tonlama uygulama
+| Filtre | Tanım |
+|--------|----------|
+| **Orijinal** | Herhangi bir bozulma olmadan ham görüntü. |
+| **Gri Tonlama** | Görüntünün BGR renk kanallarını atıp tek kanala (siyah-beyaz) çevirir. |
+| **Negatif** | Piksel pikselleri 255'ten çıkararak ters çevirir. |
+| **Gauss Bulanık.** | Görüntüdeki gürültüleri filtrelemek için Gaussian kernel kullanılır. |
+| **Canny Kenar** | Türev tabanlı olarak keskin köşe ve kenar analizi yapar. |
+| **Keskinleştirme** | Çekirdek konvolüsyonu ile detayları belirginleştirir. |
+| **Eşikleme (Thres.)** | Binary Threshold işlemi yapılarak siyah beyaz sınırlaması yapılır. |
+| **Karikatür Efekti** | Bilateral filtreler ve kenar belirleyici özellikleri ile çizgi roman / karikatür görünümü elde edilir. |
+| **Kalem Çizimi** | Görüntü sanki bir karakalem çizimiymiş hissiyatına sokulur. |
+| **Pikselleştirme** | Görüntüyü yeniden boyutlandırma interpolasyon numarası ile mozaiklendirme yapar. |
 
-### 4.5 Histogram Analizi
-- Gerçek zamanlı histogram görselleştirme
-- Renkli görüntüler için BGR kanalları ayrı ayrı gösterilir
-- Gri tonlama görüntüler için tek kanallı histogram
+### 4.5 Parametre ve Işık Ayarları
+- **Parametreler:** Çekirdek boyutları, eşik yüzdeleri gibi filtrenin temel ve ikincil argümanları sol menüden atanabilir.
+- **Parlaklık & Kontrast:** Görüntülerin parlaklık/kontrast seviyeleri sürüklemeli slider arabirimleri ile serbestçe ayarlanır.
 
-### 4.6 Kullanıcı Arayüzü
-- **Sol Panel:** Kontroller (kamera, filtre, parametreler, histogram)
-- **Sağ Panel:** Orijinal ve işlenmiş görüntü yan yana
-- **Menü Çubuğu:** Dosya işlemleri ve yardım
-- **Durum Çubuğu:** Anlık bilgi mesajları
-- **Klavye Kısayolları:** Ctrl+O (Aç), Ctrl+S (Kaydet), Ctrl+Q (Çıkış)
+### 4.6 Gerçek Zamanlı Histogram
+- İşlenen görüntünün sağ alt kısmında bir Matplotlib kanvası aracılığıyla görüntünün mevcut RGB dalga aralıklarının anlık istatistiksel grafikleri akar.
 
 ---
 
-## 5. Teknik Detaylar
-
-### 5.1 Mimari
-```
-main.py
-├── HistogramWidget     → Matplotlib tabanlı histogram bileşeni
-└── ImageProcessingApp  → Ana uygulama penceresi (QMainWindow)
-    ├── Kamera yönetimi (QTimer ile 33ms aralıkla kare yakalama)
-    ├── Filtre motoru (_process_filter)
-    ├── Parametre yönetimi (slider callbacks)
-    └── Dosya I/O (load/save)
-```
-
-### 5.2 Kamera İşleyişi
-1. `cv2.VideoCapture(0)` ile kamera açılır
-2. `QTimer` ile her 33ms'de (≈30 FPS) `update_frame()` çağrılır
-3. Her karede:
-   - Orijinal görüntü sol panelde gösterilir
-   - Seçilen filtre uygulanır
-   - İşlenmiş görüntü sağ panelde gösterilir
-   - Histogram güncellenir
-4. Durdur butonuna basılınca `camera.release()` ile kaynaklar serbest bırakılır
-
-### 5.3 Filtre Uygulanma Sırası
-1. Parlaklık ve kontrast ayarlanması (`cv2.convertScaleAbs`)
-2. Gri tonlama ön işleme (checkbox aktifse)
-3. Seçilen filtrenin uygulanması
-4. Sonucun ekranda gösterilmesi
-
----
-
-## 6. Kurulum ve Çalıştırma
-
-### 6.1 Gereksinimler
-- Python 3.8+
-- Kamera (isteğe bağlı, dosya yükleme ile de çalışır)
-
-### 6.2 Kurulum
-```bash
-pip install -r requirements.txt
-```
-
-### 6.3 Çalıştırma
-```bash
-python main.py
-```
-
----
-
-## 7. Kullanım Kılavuzu
-
-### Adım 1: Uygulama Başlatma
-`python main.py` komutu ile uygulamayı başlatın.
-
-### Adım 2: Görüntü Kaynağı Seçme
-- **Kamera:** "▶️ Başlat" butonuna tıklayın
-- **Dosya:** "📂 Görüntü Yükle" butonuna tıklayın
-
-### Adım 3: Filtre Seçme
-Filtre Seçimi bölümündeki açılır menüden istediğiniz filtreyi seçin.
-
-### Adım 4: Parametre Ayarlama
-Slider'ları kullanarak filtre parametrelerini, parlaklık ve kontrastı ayarlayın.
-
-### Adım 5: Kaydetme
-İşlenmiş görüntüyü "💾 Görüntü Kaydet" butonu ile kaydedin.
-
----
-
-## 8. Ekran Görüntüleri
-
-> Proje tesliminde video kaydı ile birlikte ekran görüntüleri eklenecektir.
-
----
-
-## 9. Sonuç
-
-Bu projede PyQt5 ve OpenCV kütüphaneleri kullanılarak kapsamlı bir görüntü işleme uygulaması geliştirilmiştir. Uygulama:
-
-- ✅ **25 farklı filtre** ile geniş bir görüntü işleme yelpazesi sunar
-- ✅ **Gerçek zamanlı kamera desteği** ile canlı görüntü işleme sağlar
-- ✅ **Başlat/Durdur butonları** ile kullanıcı kontrolü sunar
-- ✅ **Modern, karanlık tema** ile kullanıcı dostu arayüz sağlar
-- ✅ **Parametre ayarları** ile filtrelerin özelleştirilmesine olanak tanır
-- ✅ **Histogram analizi** ile görüntü istatistiklerini görselleştirir
-- ✅ **Dosya yükleme/kaydetme** ile kalıcı işlem yapmayı destekler
-
----
-
-## 10. Kaynaklar
-
-1. OpenCV Documentation — https://docs.opencv.org/
-2. PyQt5 Documentation — https://www.riverbankcomputing.com/static/Docs/PyQt5/
-3. NumPy Documentation — https://numpy.org/doc/
-4. Matplotlib Documentation — https://matplotlib.org/stable/contents.html
-5. Gonzalez, R. C., & Woods, R. E. (2018). *Digital Image Processing* (4th Edition). Pearson.
+## 5. Teknik Mimari
+Dosya **`main.py`** adında OOP mimarisine ve SOLID prensiplerine makul seviyede sadık kalınarak oluşturulmuştur. 
+Uygulamayı çalıştırdığımızda _PyQt5_ ile **AnaUygulama** sınıfı ayağa kalkar, ardından `_stilleri_uygula` fonksiyonuyla tamamen özel olarak kodlanmış karanlık tema UI renk atamaları yapılır. Canlı görüntü saniyede 30 kare (33 milisaniye `QTimer`) aralıklarla `kare_yakala` döngüsüne işlenir, ilgili Matris (NumPy) dönüşümleri sağlanır.
