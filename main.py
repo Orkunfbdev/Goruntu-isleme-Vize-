@@ -5,6 +5,7 @@
 import sys
 import cv2
 import numpy as np
+import time
 
 from PyQt5.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
@@ -322,8 +323,18 @@ class AnaUygulama(QMainWindow):
         self.kamera_acik = False
         self.secili_filtre = "Orijinal"
 
+        # goz kirpma sayaci degiskenleri
+        self.kirpma_sayisi = 0
+        self.goz_kapali = False  # onceki karede goz kapali miydi
+        self.kirpma_baslangic = None  # sayac baslangic zamani
+        self.son_kirpma_zamani = None  # en son kirpma ne zaman oldu
+        self.kapali_kare_sayisi = 0  # ust uste kac kare goz kapali
+        self.acik_kare_sayisi = 0  # ust uste kac kare goz acik
+        # kuc titresim onleme: en az 1 kare kapali olmali kirpma sayilmasi icin
+        self.MIN_KAPALI_KARE = 1
+        self.MIN_ACIK_KARE = 1
+
         # goz algilama icin haar cascade siniflandiricisini yukle
-        # opencv ile birlikte gelen hazir egitilmis model
         self.goz_cascade = cv2.CascadeClassifier(cv2.data.haarcascades + 'haarcascade_eye.xml')
         self.yuz_cascade = cv2.CascadeClassifier(cv2.data.haarcascades + 'haarcascade_frontalface_default.xml')
 
@@ -625,6 +636,119 @@ class AnaUygulama(QMainWindow):
         duzen.addWidget(self.goz_algilama_kutusu)
         duzen.addSpacing(6)
 
+        # -- Goz kirpma sayac tablosu --
+        duzen.addWidget(self._bolum_basligi("GÖZ KIRPMA SAYACI"))
+
+        self.sayac_paneli = QFrame()
+        self.sayac_paneli.setStyleSheet(f"""
+            QFrame {{
+                background: {KOYU_ARKAPLAN};
+                border: 1px solid {INCE_KENAR};
+                border-radius: 12px;
+            }}
+        """)
+        sayac_duzen = QVBoxLayout(self.sayac_paneli)
+        sayac_duzen.setContentsMargins(14, 12, 14, 12)
+        sayac_duzen.setSpacing(8)
+
+        # buyuk sayi gosterimi
+        self.kirpma_sayi_etiketi = QLabel("0")
+        self.kirpma_sayi_etiketi.setAlignment(Qt.AlignCenter)
+        self.kirpma_sayi_etiketi.setStyleSheet(f"""
+            font-size: 42px; font-weight: 800;
+            color: {MOR_VURGU};
+            font-family: 'Consolas', 'Segoe UI', monospace;
+            background: transparent;
+            border: none;
+        """)
+        sayac_duzen.addWidget(self.kirpma_sayi_etiketi)
+
+        # "kez kirpildi" yazisi
+        kez_etiketi = QLabel("kez göz kırpıldı")
+        kez_etiketi.setAlignment(Qt.AlignCenter)
+        kez_etiketi.setStyleSheet(f"""
+            font-size: 11px; color: {SOLUK_YAZI};
+            background: transparent; border: none;
+            margin-top: -4px;
+        """)
+        sayac_duzen.addWidget(kez_etiketi)
+
+        # ince ayirici
+        sayac_cizgi = QFrame()
+        sayac_cizgi.setFixedHeight(1)
+        sayac_cizgi.setStyleSheet(f"background: {INCE_KENAR}; border: none;")
+        sayac_duzen.addWidget(sayac_cizgi)
+
+        # detay bilgileri icin grid
+        detay_izgara = QGridLayout()
+        detay_izgara.setSpacing(4)
+
+        # dakika basina oran
+        oran_baslik = QLabel("dk/kırpma")
+        oran_baslik.setStyleSheet(f"font-size: 10px; color: {SOLUK_YAZI}; background: transparent; border: none;")
+        detay_izgara.addWidget(oran_baslik, 0, 0)
+        self.kirpma_oran_etiketi = QLabel("–")
+        self.kirpma_oran_etiketi.setStyleSheet(f"""
+            font-size: 14px; font-weight: 700;
+            color: {YESIL};
+            font-family: 'Consolas', monospace;
+            background: transparent; border: none;
+        """)
+        detay_izgara.addWidget(self.kirpma_oran_etiketi, 1, 0)
+
+        # son kirpma
+        son_baslik = QLabel("son kırpma")
+        son_baslik.setStyleSheet(f"font-size: 10px; color: {SOLUK_YAZI}; background: transparent; border: none;")
+        detay_izgara.addWidget(son_baslik, 0, 1)
+        self.son_kirpma_etiketi = QLabel("–")
+        self.son_kirpma_etiketi.setStyleSheet(f"""
+            font-size: 14px; font-weight: 700;
+            color: {TURUNCU};
+            font-family: 'Consolas', monospace;
+            background: transparent; border: none;
+        """)
+        detay_izgara.addWidget(self.son_kirpma_etiketi, 1, 1)
+
+        # gecen sure
+        sure_baslik = QLabel("geçen süre")
+        sure_baslik.setStyleSheet(f"font-size: 10px; color: {SOLUK_YAZI}; background: transparent; border: none;")
+        detay_izgara.addWidget(sure_baslik, 0, 2)
+        self.gecen_sure_etiketi = QLabel("–")
+        self.gecen_sure_etiketi.setStyleSheet(f"""
+            font-size: 14px; font-weight: 700;
+            color: {MAVI};
+            font-family: 'Consolas', monospace;
+            background: transparent; border: none;
+        """)
+        detay_izgara.addWidget(self.gecen_sure_etiketi, 1, 2)
+
+        sayac_duzen.addLayout(detay_izgara)
+
+        # sifirla butonu
+        self.btn_sayac_sifirla = QPushButton("↺  Sayacı Sıfırla")
+        self.btn_sayac_sifirla.setFixedHeight(32)
+        self.btn_sayac_sifirla.setCursor(Qt.PointingHandCursor)
+        self.btn_sayac_sifirla.setStyleSheet(f"""
+            QPushButton {{
+                background-color: {YUKSELTI_ARKAPLAN};
+                color: {IKINCIL_YAZI};
+                border: 1px solid {INCE_KENAR};
+                border-radius: 8px;
+                font-size: 11px;
+                font-weight: 600;
+            }}
+            QPushButton:hover {{
+                background-color: {UCUNCUL_ARKAPLAN};
+                border-color: {MOR_VURGU}80;
+                color: {ANA_YAZI};
+            }}
+        """)
+        self.btn_sayac_sifirla.clicked.connect(self._sayaci_sifirla)
+        sayac_duzen.addWidget(self.btn_sayac_sifirla)
+
+        duzen.addWidget(self.sayac_paneli)
+        duzen.addSpacing(6)
+
         # -- Histogram grafigi --
         duzen.addWidget(self._bolum_basligi("HİSTOGRAM"))
 
@@ -761,7 +885,7 @@ class AnaUygulama(QMainWindow):
         # goz algilama aciksa orijinal goruntude de gozleri isaretle
         gosterilecek_orijinal = kare.copy()
         if self.goz_algilama_kutusu.isChecked():
-            gosterilecek_orijinal = self._gozleri_isaretle(gosterilecek_orijinal)
+            gosterilecek_orijinal = self._gozleri_isaretle(gosterilecek_orijinal, kirpma_algilasin=True)
         self.orijinal_panel.goruntu_ayarla(gosterilecek_orijinal)
 
         # secili filtreyi uygula
@@ -777,6 +901,10 @@ class AnaUygulama(QMainWindow):
         # histogram ve bilgiyi guncelle
         self.histogram.histogrami_guncelle(sonuc)
         self._bilgiyi_guncelle(kare)
+
+        # sayac tablosunun gecen sure etiketi her karede guncellensin
+        if self.goz_algilama_kutusu.isChecked() and self.kirpma_baslangic:
+            self._sayac_tablosunu_guncelle()
 
 
     # ========== DOSYA ISLEMLERI ==========
@@ -868,12 +996,12 @@ class AnaUygulama(QMainWindow):
         self.islenmis_panel.goruntu_ayarla(sonuc)
         self.histogram.histogrami_guncelle(sonuc)
 
-    def _gozleri_isaretle(self, goruntu):
-        """Goruntudeki yuzleri ve gozleri bulur, gozlerin uzerine kirmizi isaret cizer"""
+    def _gozleri_isaretle(self, goruntu, kirpma_algilasin=False):
+        """Goruntudeki yuzleri ve gozleri bulur, gozlerin uzerine kirmizi isaret cizer.
+        kirpma_algilasin=True ise goz kirpma sayacini gunceller."""
         if goruntu is None:
             return None
-        
-        # isaretleme yapmak icin kopya aliyoruz
+            
         isaretli_goruntu = goruntu.copy()
         
         # haar cascade gri goruntulerde calisir
@@ -882,32 +1010,54 @@ class AnaUygulama(QMainWindow):
         # yuzleri bul
         yuzler = self.yuz_cascade.detectMultiScale(gri, scaleFactor=1.3, minNeighbors=5, minSize=(30, 30))
         
+        goz_bulundu = False  # bu karede goz tespit edildi mi
+        yuz_bulundu = len(yuzler) > 0
+
         for (x, y, w, h) in yuzler:
-            # yuzun oldugu bölgeyi (ROI - Region of Interest) kes
             yuz_gri = gri[y:y+h, x:x+w]
             yuz_renkli = isaretli_goruntu[y:y+h, x:x+w]
             
-            # yuz bolgesi icinde gozleri ara
-            gozler = self.goz_cascade.detectMultiScale(yuz_gri, scaleFactor=1.1, minNeighbors=10, minSize=(15, 15))
+            # minNeighbors=18 yapiyoruz ki sadece tamamen acik ve net gozleri bulsun
+            # boylece goz hafif kapandiginda hemen 'kapali' sayilsin
+            gozler = self.goz_cascade.detectMultiScale(yuz_gri, scaleFactor=1.1, minNeighbors=18, minSize=(15, 15))
             
+            if len(gozler) > 0:
+                goz_bulundu = True
+
             for (ex, ey, ew, eh) in gozler:
-                # goz merkezini bul
                 merkez_x = ex + ew // 2
                 merkez_y = ey + eh // 2
                 
-                # kirmizi renk (BGR)
                 kirmizi = (0, 0, 255)
                 kalinlik = 2
                 
-                # goz etrafina yuvarlak ciz
                 yaricap = int(round((ew + eh) * 0.25))
                 cv2.circle(yuz_renkli, (merkez_x, merkez_y), yaricap, kirmizi, kalinlik)
                 
-                # ortasina bir de arti (+) isareti koyalim ki yapay zeka oldugu anlasilmasin,
-                # daha profesyonel bir "hedefleme" efekti olsun
                 uzunluk = 8
                 cv2.line(yuz_renkli, (merkez_x - uzunluk, merkez_y), (merkez_x + uzunluk, merkez_y), kirmizi, 1)
                 cv2.line(yuz_renkli, (merkez_x, merkez_y - uzunluk), (merkez_x, merkez_y + uzunluk), kirmizi, 1)
+
+        # goz kirpma algilama mantigi
+        if kirpma_algilasin and yuz_bulundu:
+            if self.kirpma_baslangic is None:
+                self.kirpma_baslangic = time.time()
+
+            if not goz_bulundu:
+                # gozler kapali
+                self.kapali_kare_sayisi += 1
+                self.acik_kare_sayisi = 0
+            else:
+                # gozler acik
+                if self.goz_kapali and self.kapali_kare_sayisi >= self.MIN_KAPALI_KARE:
+                    # goz kapaliidan aciga gecti
+                    self.kirpma_sayisi += 1
+                    self.son_kirpma_zamani = time.time()
+                    self._sayac_tablosunu_guncelle()
+                self.acik_kare_sayisi += 1
+                self.kapali_kare_sayisi = 0
+            
+            self.goz_kapali = not goz_bulundu
 
         return isaretli_goruntu
 
@@ -1028,6 +1178,52 @@ class AnaUygulama(QMainWindow):
         y, x = goruntu.shape[:2]
         kanal = goruntu.shape[2] if len(goruntu.shape) == 3 else 1
         self.bilgi_etiketi.setText(f"{x}×{y}  |  {kanal} kanal  |  {goruntu.dtype}")
+
+    def _sayaci_sifirla(self):
+        """Goz kirpma sayacini sifirlar"""
+        self.kirpma_sayisi = 0
+        self.goz_kapali = False
+        self.kirpma_baslangic = None
+        self.son_kirpma_zamani = None
+        self.kapali_kare_sayisi = 0
+        self.acik_kare_sayisi = 0
+        self._sayac_tablosunu_guncelle()
+        self.statusBar().showMessage("Göz kırpma sayacı sıfırlandı")
+
+    def _sayac_tablosunu_guncelle(self):
+        """Sayac panelindeki etiketleri gunceller"""
+        # ana sayi
+        self.kirpma_sayi_etiketi.setText(str(self.kirpma_sayisi))
+
+        # dakika basina oran
+        if self.kirpma_baslangic and self.kirpma_sayisi > 0:
+            gecen_saniye = time.time() - self.kirpma_baslangic
+            gecen_dakika = gecen_saniye / 60.0
+            if gecen_dakika > 0:
+                oran = self.kirpma_sayisi / gecen_dakika
+                self.kirpma_oran_etiketi.setText(f"{oran:.1f}")
+            else:
+                self.kirpma_oran_etiketi.setText("–")
+
+            # gecen sure
+            dakika = int(gecen_saniye // 60)
+            saniye = int(gecen_saniye % 60)
+            self.gecen_sure_etiketi.setText(f"{dakika:02d}:{saniye:02d}")
+        else:
+            self.kirpma_oran_etiketi.setText("–")
+            self.gecen_sure_etiketi.setText("–")
+
+        # son kirpma zamani
+        if self.son_kirpma_zamani:
+            gecen = time.time() - self.son_kirpma_zamani
+            if gecen < 1:
+                self.son_kirpma_etiketi.setText("şimdi")
+            elif gecen < 60:
+                self.son_kirpma_etiketi.setText(f"{int(gecen)}sn")
+            else:
+                self.son_kirpma_etiketi.setText(f"{int(gecen//60)}dk")
+        else:
+            self.son_kirpma_etiketi.setText("–")
 
     def _hakkinda_goster(self):
         QMessageBox.about(self, "Hakkında",

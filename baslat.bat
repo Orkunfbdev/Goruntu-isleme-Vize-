@@ -4,7 +4,7 @@ echo 🖼️  Goruntu Isleme Uygulamasi Baslatiliyor...
 echo ===================================================
 echo.
 
-python --version >nul 2>&1
+py --version >nul 2>&1
 if errorlevel 1 (
     echo [HATA] Bilgisayarinizda Python kurulu degil veya komut satirindan erisilemiyor.
     echo Lutfen Python'u indirip kurun ve "Add Python to PATH" secenegini isaretlediginizden emin olun.
@@ -13,11 +13,11 @@ if errorlevel 1 (
 )
 
 echo Gerekli kutuphaneler kontrol ediliyor ve yukleniyor...
-python -m pip install -r requirements.txt
+py -m pip install -r requirements.txt
 echo.
 
 echo Uygulama aciliyor, lutfen bekleyin...
-python main.py
+py main.py
 
 if errorlevel 1 (
     echo.
