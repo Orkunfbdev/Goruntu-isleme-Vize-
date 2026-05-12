@@ -3,9 +3,23 @@
 # Orkun tarafından geliştirildi
 
 import sys
+import os
 import cv2
 import numpy as np
 import time
+
+try:
+    import mediapipe as mp
+    MEDIAPIPE_VAR = hasattr(mp, "tasks") and hasattr(mp.tasks, "vision")
+except ImportError:
+    mp = None
+    MEDIAPIPE_VAR = False
+
+FACE_LANDMARKER_MODEL = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)),
+    "models",
+    "face_landmarker.task",
+)
 
 from PyQt5.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
@@ -323,20 +337,56 @@ class AnaUygulama(QMainWindow):
         self.kamera_acik = False
         self.secili_filtre = "Orijinal"
 
-        # goz kirpma sayaci degiskenleri
+        # goz kirpma sayaci
         self.kirpma_sayisi = 0
-        self.goz_kapali = False  # onceki karede goz kapali miydi
-        self.kirpma_baslangic = None  # sayac baslangic zamani
-        self.son_kirpma_zamani = None  # en son kirpma ne zaman oldu
-        self.kapali_kare_sayisi = 0  # ust uste kac kare goz kapali
-        self.acik_kare_sayisi = 0  # ust uste kac kare goz acik
-        # kuc titresim onleme: en az 1 kare kapali olmali kirpma sayilmasi icin
-        self.MIN_KAPALI_KARE = 1
-        self.MIN_ACIK_KARE = 1
+        self.goz_kapali = False
+        self.kirpma_baslangic = None
+        self.son_kirpma_zamani = None
+        self.kapali_kare_sayisi = 0
+        self.acik_kare_sayisi = 0
+        self.MIN_KAPALI_KARE = 1   # hizli kirpmalari kacirmamak icin 1 kare yeterli
+        self.MIN_ACIK_KARE = 3
+        self.KIRPMA_SOGUMASUREKSI = 0.10
+        self.yuz_kayip_sayisi = 0
+        self.MAX_YUZ_KAYIP_KARE = 5
+        self.referans_goz_sayisi = 0
+        self.kare_sayaci = 0
+        self.son_yuz_kutusu = None
+        self.YUZ_TARAMA_ARALIGI = 5
 
-        # goz algilama icin haar cascade siniflandiricisini yukle
-        self.goz_cascade = cv2.CascadeClassifier(cv2.data.haarcascades + 'haarcascade_eye.xml')
+        # MediaPipe blink skoru: yuksek deger goz kapali demek.
+        self.BLINK_KAPALI_ESIGI = 0.25
+        self.BLINK_ACIK_ESIGI = 0.12
+        self.son_blink_skoru = 0.0
+        self.ear_gecmisi = []
+
+        # MediaPipe Tasks ile dogrudan goz kirpma skoru al.
+        self.face_landmarker = None
+        self.mediapipe_aktif = False
+        self.SOL_KONTUR = [362,382,381,380,374,373,390,249,263,466,388,387,386,385,384,398]
+        self.SAG_KONTUR  = [33,7,163,144,145,153,154,155,133,173,157,158,159,160,161,246]
+        if MEDIAPIPE_VAR and os.path.exists(FACE_LANDMARKER_MODEL):
+            try:
+                BaseOptions = mp.tasks.BaseOptions
+                FaceLandmarker = mp.tasks.vision.FaceLandmarker
+                FaceLandmarkerOptions = mp.tasks.vision.FaceLandmarkerOptions
+                RunningMode = mp.tasks.vision.RunningMode
+                with open(FACE_LANDMARKER_MODEL, "rb") as model_dosyasi:
+                    model_verisi = model_dosyasi.read()
+                ayarlar = FaceLandmarkerOptions(
+                    base_options=BaseOptions(model_asset_buffer=model_verisi),
+                    running_mode=RunningMode.IMAGE,
+                    num_faces=1,
+                    output_face_blendshapes=True,
+                )
+                self.face_landmarker = FaceLandmarker.create_from_options(ayarlar)
+                self.mediapipe_aktif = True
+            except Exception:
+                self.mediapipe_aktif = False
+
+        # Haar cascade (mediapipe yoksa yedek, her zaman yukle)
         self.yuz_cascade = cv2.CascadeClassifier(cv2.data.haarcascades + 'haarcascade_frontalface_default.xml')
+        self.goz_cascade = cv2.CascadeClassifier(cv2.data.haarcascades + 'haarcascade_eye.xml')
 
         # arayuzu kur
         self._stilleri_uygula()
@@ -679,6 +729,15 @@ class AnaUygulama(QMainWindow):
         sayac_cizgi.setStyleSheet(f"background: {INCE_KENAR}; border: none;")
         sayac_duzen.addWidget(sayac_cizgi)
 
+        # canli algilama durumu (yuz/goz goruluyor mu)
+        self.algilama_durum_etiketi = QLabel("⬤ Kamera bekleniyor")
+        self.algilama_durum_etiketi.setAlignment(Qt.AlignCenter)
+        self.algilama_durum_etiketi.setStyleSheet(f"""
+            font-size: 11px; color: {SOLUK_YAZI};
+            background: transparent; border: none;
+        """)
+        sayac_duzen.addWidget(self.algilama_durum_etiketi)
+
         # detay bilgileri icin grid
         detay_izgara = QGridLayout()
         detay_izgara.setSpacing(4)
@@ -855,6 +914,9 @@ class AnaUygulama(QMainWindow):
         self.btn_baslat.setEnabled(False)
         self.btn_durdur.setEnabled(True)
         self.btn_dosya_ac.setEnabled(False)
+        self.algilama_durum_etiketi.setStyleSheet(
+            f"font-size:11px; color:{SOLUK_YAZI}; background:transparent; border:none;")
+        self.algilama_durum_etiketi.setText("⬤ Yuz araniyor")
         self.statusBar().showMessage("Kamera aktif")
 
     def kamerayi_durdur(self):
@@ -869,6 +931,9 @@ class AnaUygulama(QMainWindow):
         self.btn_baslat.setEnabled(True)
         self.btn_durdur.setEnabled(False)
         self.btn_dosya_ac.setEnabled(True)
+        self.algilama_durum_etiketi.setStyleSheet(
+            f"font-size:11px; color:{SOLUK_YAZI}; background:transparent; border:none;")
+        self.algilama_durum_etiketi.setText("⬤ Kamera bekleniyor")
         self.statusBar().showMessage("Kamera durduruldu")
 
     def kare_yakala(self):
@@ -882,7 +947,7 @@ class AnaUygulama(QMainWindow):
 
         self.mevcut_goruntu = kare
 
-        # goz algilama aciksa orijinal goruntude de gozleri isaretle
+        # goz algilama aciksa orijinal goruntude de gozleri isaretle ve kirpmayi algilasin
         gosterilecek_orijinal = kare.copy()
         if self.goz_algilama_kutusu.isChecked():
             gosterilecek_orijinal = self._gozleri_isaretle(gosterilecek_orijinal, kirpma_algilasin=True)
@@ -890,10 +955,6 @@ class AnaUygulama(QMainWindow):
 
         # secili filtreyi uygula
         sonuc = self._filtreyi_uygula(kare)
-
-        # filtre sonucunda da goz isareti gosterelim (renkli goruntuyse)
-        if self.goz_algilama_kutusu.isChecked() and len(sonuc.shape) == 3:
-            sonuc = self._gozleri_isaretle(sonuc)
 
         self.islenmis_goruntu = sonuc
         self.islenmis_panel.goruntu_ayarla(sonuc)
@@ -996,70 +1057,274 @@ class AnaUygulama(QMainWindow):
         self.islenmis_panel.goruntu_ayarla(sonuc)
         self.histogram.histogrami_guncelle(sonuc)
 
+    def _ear_hesapla(self, noktalar, indeksler, g, h):
+        """Eye Aspect Ratio hesapla. Dusuk deger = goz kapali."""
+        pts = [(noktalar[i].x * g, noktalar[i].y * h) for i in indeksler]
+        # Dikey mesafeler
+        A = np.linalg.norm(np.array(pts[1]) - np.array(pts[5]))
+        B = np.linalg.norm(np.array(pts[2]) - np.array(pts[4]))
+        # Yatay mesafe
+        C = np.linalg.norm(np.array(pts[0]) - np.array(pts[3]))
+        if C == 0:
+            return 0.30
+        return (A + B) / (2.0 * C)
+
+    def _algilama_durumu_yaz(self, metin, renk):
+        """Durum etiketini tek yerden guncelle."""
+        self.algilama_durum_etiketi.setStyleSheet(
+            f"font-size:11px; color:{renk}; background:transparent; border:none;")
+        self.algilama_durum_etiketi.setText(metin)
+
+    def _en_buyuk_dikdortgeni_sec(self, dikdortgenler):
+        """Verilen adaylar icinden alan olarak en buyugunu don."""
+        dikdortgenler = list(dikdortgenler)
+        if len(dikdortgenler) == 0:
+            return None
+        return max(dikdortgenler, key=lambda d: d[2] * d[3])
+
+    def _hizli_yuz_bul(self, gri):
+        """Yuz taramasini hafif tutmak icin dusuk cozunurlukte ve aralikli ara."""
+        self.kare_sayaci += 1
+        if self.son_yuz_kutusu is not None and self.kare_sayaci % self.YUZ_TARAMA_ARALIGI != 0:
+            return self.son_yuz_kutusu
+
+        kucuk = cv2.resize(gri, (0, 0), fx=0.5, fy=0.5, interpolation=cv2.INTER_LINEAR)
+        yuzler = self.yuz_cascade.detectMultiScale(kucuk, 1.2, 4, minSize=(45, 45))
+        yuz = self._en_buyuk_dikdortgeni_sec(yuzler)
+
+        if yuz is None:
+            self.son_yuz_kutusu = None
+            return None
+
+        x, y, w, h = yuz
+        self.son_yuz_kutusu = (x * 2, y * 2, w * 2, h * 2)
+        return self.son_yuz_kutusu
+
+    def _haar_gozlerini_bul(self, ust_bolge):
+        """Tek cascade ile acik goz adaylarini hizli bul."""
+        yukseklik, genislik = ust_bolge.shape[:2]
+        if yukseklik == 0 or genislik == 0:
+            return []
+
+        min_boy = max(10, int(genislik * 0.06))
+        adaylar = self.goz_cascade.detectMultiScale(
+            ust_bolge,
+            scaleFactor=1.1,
+            minNeighbors=5,
+            minSize=(min_boy, min_boy),
+        )
+
+        filtreli = []
+        for (x, y, w, h) in adaylar:
+            merkez_x = x + w / 2
+            merkez_y = y + h / 2
+            oran = w / max(1, h)
+            if merkez_y < yukseklik * 0.12 or merkez_y > yukseklik * 0.9:
+                continue
+            if merkez_x < genislik * 0.08 or merkez_x > genislik * 0.92:
+                continue
+            if oran < 0.6 or oran > 2.6:
+                continue
+            filtreli.append((int(x), int(y), int(w), int(h)))
+
+        filtreli.sort(key=lambda d: d[2] * d[3], reverse=True)
+        return filtreli[:2]
+
+    def _blendshape_skoru(self, sonuc, ad):
+        """MediaPipe blendshape sonucundan istenen skoru al."""
+        if not sonuc.face_blendshapes:
+            return 0.0
+        for kategori in sonuc.face_blendshapes[0]:
+            if kategori.category_name == ad:
+                return float(kategori.score)
+        return 0.0
+
     def _gozleri_isaretle(self, goruntu, kirpma_algilasin=False):
-        """Goruntudeki yuzleri ve gozleri bulur, gozlerin uzerine kirmizi isaret cizer.
-        kirpma_algilasin=True ise goz kirpma sayacini gunceller."""
+        """Goruntude gozu isaretle ve kirpma sayacini buna gore guncelle."""
         if goruntu is None:
             return None
-            
-        isaretli_goruntu = goruntu.copy()
-        
-        # haar cascade gri goruntulerde calisir
-        gri = cv2.cvtColor(isaretli_goruntu, cv2.COLOR_BGR2GRAY) if len(isaretli_goruntu.shape) == 3 else isaretli_goruntu.copy()
-        
-        # yuzleri bul
-        yuzler = self.yuz_cascade.detectMultiScale(gri, scaleFactor=1.3, minNeighbors=5, minSize=(30, 30))
-        
-        goz_bulundu = False  # bu karede goz tespit edildi mi
-        yuz_bulundu = len(yuzler) > 0
 
-        for (x, y, w, h) in yuzler:
-            yuz_gri = gri[y:y+h, x:x+w]
-            yuz_renkli = isaretli_goruntu[y:y+h, x:x+w]
-            
-            # minNeighbors=18 yapiyoruz ki sadece tamamen acik ve net gozleri bulsun
-            # boylece goz hafif kapandiginda hemen 'kapali' sayilsin
-            gozler = self.goz_cascade.detectMultiScale(yuz_gri, scaleFactor=1.1, minNeighbors=18, minSize=(15, 15))
-            
+        isaretli = goruntu.copy()
+        h, g = isaretli.shape[:2]
+
+        if self.mediapipe_aktif:
+            rgb = cv2.cvtColor(isaretli, cv2.COLOR_BGR2RGB)
+            kucuk_rgb = cv2.resize(rgb, (0, 0), fx=0.5, fy=0.5, interpolation=cv2.INTER_LINEAR)
+            mp_goruntu = mp.Image(image_format=mp.ImageFormat.SRGB, data=kucuk_rgb)
+            sonuc = self.face_landmarker.detect(mp_goruntu)
+
+            yuz_bulundu = bool(sonuc.face_landmarks)
+            blink_skoru = 0.0
+            goz_kapali_simdi = False
+
+            if yuz_bulundu:
+                sol_skor = self._blendshape_skoru(sonuc, "eyeBlinkLeft")
+                sag_skor = self._blendshape_skoru(sonuc, "eyeBlinkRight")
+                blink_skoru = (sol_skor + sag_skor) / 2.0
+                self.son_blink_skoru = blink_skoru
+
+                if blink_skoru >= self.BLINK_KAPALI_ESIGI:
+                    goz_kapali_simdi = True
+                elif blink_skoru <= self.BLINK_ACIK_ESIGI:
+                    goz_kapali_simdi = False
+                else:
+                    goz_kapali_simdi = self.goz_kapali
+
+                renk = (0, 0, 255) if goz_kapali_simdi else (0, 180, 255)
+                lm = sonuc.face_landmarks[0]
+                for idx_listesi in [self.SOL_KONTUR, self.SAG_KONTUR]:
+                    pts_ciz = [(int(lm[i].x * g), int(lm[i].y * h)) for i in idx_listesi if i < len(lm)]
+                    for j in range(len(pts_ciz)):
+                        cv2.line(isaretli, pts_ciz[j], pts_ciz[(j + 1) % len(pts_ciz)], renk, 1)
+
+                cv2.putText(
+                    isaretli,
+                    f"Blink: {blink_skoru:.2f}",
+                    (10, h - 15),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.5,
+                    renk,
+                    1,
+                )
+
+            if kirpma_algilasin:
+                if yuz_bulundu:
+                    if goz_kapali_simdi:
+                        self._algilama_durumu_yaz(f"Blink kapali: {blink_skoru:.2f}", TURUNCU)
+                    else:
+                        self._algilama_durumu_yaz(f"Blink acik: {blink_skoru:.2f}", YESIL)
+                else:
+                    self._algilama_durumu_yaz("Yuz bulunamadi", KIRMIZI)
+
+                self._kirpma_sayacini_guncelle(yuz_bulundu, goz_kapali_simdi)
+
+            return isaretli
+
+        if self.mediapipe_aktif:
+            rgb = cv2.cvtColor(isaretli, cv2.COLOR_BGR2RGB)
+            sonuc = self.face_mesh.process(rgb)
+
+            yuz_bulundu = False
+            goz_kapali_simdi = False
+            ear_ort = 0.30
+
+            if sonuc.multi_face_landmarks:
+                yuz_bulundu = True
+                lm = sonuc.multi_face_landmarks[0].landmark
+
+                ear_sol = self._ear_hesapla(lm, self.SOL_GOZ_IDX, g, h)
+                ear_sag = self._ear_hesapla(lm, self.SAG_GOZ_IDX, g, h)
+                ear_ort = (ear_sol + ear_sag) / 2.0
+
+                self.ear_gecmisi.append(ear_ort)
+                if len(self.ear_gecmisi) > self.EAR_PENCERE:
+                    self.ear_gecmisi.pop(0)
+                ear_smooth = sum(self.ear_gecmisi) / len(self.ear_gecmisi)
+                goz_kapali_simdi = ear_smooth < self.EAR_ESIGI
+
+                renk = (0, 0, 255) if goz_kapali_simdi else (0, 180, 255)
+                for idx_listesi in [self.SOL_KONTUR, self.SAG_KONTUR]:
+                    pts_ciz = [(int(lm[i].x * g), int(lm[i].y * h)) for i in idx_listesi]
+                    for j in range(len(pts_ciz)):
+                        cv2.line(isaretli, pts_ciz[j], pts_ciz[(j + 1) % len(pts_ciz)], renk, 1)
+
+                cv2.putText(
+                    isaretli,
+                    f"EAR: {ear_smooth:.2f}",
+                    (10, h - 15),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.5,
+                    renk,
+                    1,
+                )
+
+            if kirpma_algilasin:
+                if yuz_bulundu:
+                    if goz_kapali_simdi:
+                        self._algilama_durumu_yaz(f"⬤ Goz kapali  EAR:{ear_ort:.2f}", TURUNCU)
+                    else:
+                        self._algilama_durumu_yaz(f"⬤ Goz acik  EAR:{ear_ort:.2f}", YESIL)
+                else:
+                    self._algilama_durumu_yaz("⬤ Yuz bulunamadi", KIRMIZI)
+
+                self._kirpma_sayacini_guncelle(yuz_bulundu, goz_kapali_simdi)
+
+            return isaretli
+
+        gri = cv2.cvtColor(isaretli, cv2.COLOR_BGR2GRAY) if len(isaretli.shape) == 3 else isaretli.copy()
+        gri = cv2.equalizeHist(gri)
+        yuz = self._hizli_yuz_bul(gri)
+        yuz_bulundu = yuz is not None
+        goz_bulundu = False
+
+        if yuz_bulundu:
+            x, y, w, fh = yuz
+            x = max(0, min(x, g - 1))
+            y = max(0, min(y, h - 1))
+            w = max(1, min(w, g - x))
+            fh = max(1, min(fh, h - y))
+            roi_g = gri[y:y+fh, x:x+w]
+            roi_r = isaretli[y:y+fh, x:x+w]
+            ust_bas = int(fh * 0.15)
+            ust_bit = int(fh * 0.62)
+            ust_bolge = roi_g[ust_bas:ust_bit, :]
+            gozler = self._haar_gozlerini_bul(ust_bolge)
+
             if len(gozler) > 0:
                 goz_bulundu = True
 
             for (ex, ey, ew, eh) in gozler:
-                merkez_x = ex + ew // 2
-                merkez_y = ey + eh // 2
-                
-                kirmizi = (0, 0, 255)
-                kalinlik = 2
-                
-                yaricap = int(round((ew + eh) * 0.25))
-                cv2.circle(yuz_renkli, (merkez_x, merkez_y), yaricap, kirmizi, kalinlik)
-                
-                uzunluk = 8
-                cv2.line(yuz_renkli, (merkez_x - uzunluk, merkez_y), (merkez_x + uzunluk, merkez_y), kirmizi, 1)
-                cv2.line(yuz_renkli, (merkez_x, merkez_y - uzunluk), (merkez_x, merkez_y + uzunluk), kirmizi, 1)
+                cy_gercek = ey + ust_bas
+                cx, cy = ex + ew // 2, cy_gercek + eh // 2
+                yaricap = int((ew + eh) * 0.25)
+                cv2.circle(roi_r, (cx, cy), yaricap, (0, 0, 255), 2)
+                cv2.line(roi_r, (cx - 7, cy), (cx + 7, cy), (0, 0, 255), 1)
+                cv2.line(roi_r, (cx, cy - 7), (cx, cy + 7), (0, 0, 255), 1)
 
-        # goz kirpma algilama mantigi
-        if kirpma_algilasin and yuz_bulundu:
+        if kirpma_algilasin:
+            goz_kapali_simdi = yuz_bulundu and not goz_bulundu
+
+            if yuz_bulundu and goz_bulundu:
+                self._algilama_durumu_yaz("⬤ Goz acik", YESIL)
+            elif yuz_bulundu:
+                self._algilama_durumu_yaz("⬤ Goz kapali", TURUNCU)
+            else:
+                self._algilama_durumu_yaz("⬤ Yuz bulunamadi", KIRMIZI)
+
+            self._kirpma_sayacini_guncelle(yuz_bulundu, goz_kapali_simdi)
+
+        return isaretli
+
+    def _kirpma_sayacini_guncelle(self, yuz_bulundu, goz_kapali_simdi):
+        """Kirpma sayacini gunceller. goz_kapali_simdi=True ise goz kapali."""
+        if yuz_bulundu:
+            self.yuz_kayip_sayisi = 0
             if self.kirpma_baslangic is None:
                 self.kirpma_baslangic = time.time()
 
-            if not goz_bulundu:
-                # gozler kapali
+            if goz_kapali_simdi:
                 self.kapali_kare_sayisi += 1
                 self.acik_kare_sayisi = 0
+                if not self.goz_kapali and self.kapali_kare_sayisi >= self.MIN_KAPALI_KARE:
+                    simdi = time.time()
+                    gecen = (simdi - self.son_kirpma_zamani) if self.son_kirpma_zamani else 999
+                    if gecen >= self.KIRPMA_SOGUMASUREKSI:
+                        self.kirpma_sayisi += 1
+                        self.son_kirpma_zamani = simdi
+                        self._sayac_tablosunu_guncelle()
             else:
-                # gozler acik
-                if self.goz_kapali and self.kapali_kare_sayisi >= self.MIN_KAPALI_KARE:
-                    # goz kapaliidan aciga gecti
-                    self.kirpma_sayisi += 1
-                    self.son_kirpma_zamani = time.time()
-                    self._sayac_tablosunu_guncelle()
                 self.acik_kare_sayisi += 1
                 self.kapali_kare_sayisi = 0
-            
-            self.goz_kapali = not goz_bulundu
 
-        return isaretli_goruntu
+            self.goz_kapali = goz_kapali_simdi
+        else:
+            self.yuz_kayip_sayisi += 1
+            if self.yuz_kayip_sayisi >= self.MAX_YUZ_KAYIP_KARE:
+                self.goz_kapali = False
+                self.kapali_kare_sayisi = 0
+                self.acik_kare_sayisi = 0
+                self.referans_goz_sayisi = 0
+                self.ear_gecmisi.clear() if self.mediapipe_aktif else None
 
     def _filtreyi_uygula(self, goruntu):
         """
@@ -1187,6 +1452,7 @@ class AnaUygulama(QMainWindow):
         self.son_kirpma_zamani = None
         self.kapali_kare_sayisi = 0
         self.acik_kare_sayisi = 0
+        self.referans_goz_sayisi = 0
         self._sayac_tablosunu_guncelle()
         self.statusBar().showMessage("Göz kırpma sayacı sıfırlandı")
 
